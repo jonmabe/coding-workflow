@@ -9,133 +9,129 @@ metadata:
 
 # Coding Workflow: Build → Review → Address (via PR)
 
-A three-phase workflow that uses **Claude Code** to build, **OpenAI Codex** to review, and **GitHub PRs** to document everything. Every review finding is tracked in commit messages and PR comments — nothing gets lost.
+Three-phase workflow using GitHub PRs for all coding tasks:
 
-## Prerequisites
+1. **Build** — Claude Code writes/modifies the code on a feature branch
+2. **Review** — Codex reviews via `codex review`, findings go on the PR
+3. **Address** — Claude Code addresses review feedback, commits detail what Codex recommended
 
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`claude`)
-- [OpenAI Codex CLI](https://github.com/openai/codex) (`codex`)
-- [GitHub CLI](https://cli.github.com/) (`gh`) — authenticated
-- A git repo with a GitHub remote
+## Phase 1: Build (Claude Code)
 
-### Recommended Codex Config
-
-In `~/.codex/config.toml`:
-
-```toml
-model = "gpt-5.3-codex"        # or your preferred model
-model_reasoning_effort = "high"  # "xhigh" can cause thinking loops
-```
-
-## The Workflow
-
-### Phase 1: Build (Claude Code)
-
-Create a feature branch and let Claude Code implement the task:
+Create a feature branch and use Claude Code to do the coding:
 
 ```bash
 cd <project-dir> && git checkout -b <feature-branch>
 claude -p --dangerously-skip-permissions "<task description>"
 ```
 
+- Always use PTY mode (`pty: true`)
 - Use `--dangerously-skip-permissions` for non-interactive execution
-- For OpenClaw agents: use PTY mode (`pty: true`) and run in background for longer tasks
+- For longer tasks, run in background and monitor with `process` tool
 
 After Claude Code finishes, commit and push:
 
 ```bash
-git add -A && git commit -m "<descriptive message>" && git push -u origin <feature-branch>
+cd <project-dir> && git add -A && git commit -m "<descriptive message>" && git push -u origin <feature-branch>
 ```
 
 Then open a PR:
 
 ```bash
-gh pr create --title "<PR title>" --body "<description>" --base main
+cd <project-dir> && gh pr create --title "<PR title>" --body "<description of changes>" --base main
 ```
 
-### Phase 2: Review (Codex)
+## Phase 2: Review (Codex)
 
 Run Codex review against the base branch:
 
 ```bash
-codex review --base main
+cd <project-dir> && codex review --base main "Review thoroughly: bugs, security, performance, style, edge cases. Be specific."
 ```
 
-**Note:** The base branch is auto-detected by the included script. For manual runs, check your repo's default branch (`main` vs `master`).
-
-For reviewing uncommitted changes instead:
+Or review uncommitted changes:
 
 ```bash
-codex review --uncommitted
+cd <project-dir> && codex review --uncommitted
 ```
 
-**Capture the full review output** — it goes into both the PR comment and the fix commit message.
+**Capture the full review output.** This goes into the PR as a comment AND into the next commit message.
 
 Post review findings as a PR comment:
 
 ```bash
-gh pr comment <branch> --body "## Codex Review
+cd <project-dir> && gh pr comment --body "## Codex Review
 
-<review output>"
+<paste review output>"
 ```
 
-### Phase 3: Address Review (Claude Code)
+- Codex uses `gpt-5.3-codex` with `high` reasoning effort (configured in `~/.codex/config.toml`)
+- For large reviews, run in background
 
-If Codex found issues, feed them back to Claude Code:
+## Phase 3: Address Review (Claude Code)
+
+Feed the Codex review back to Claude Code:
 
 ```bash
-claude -p --dangerously-skip-permissions "A code review found these issues. Address ALL of them:
+cd <project-dir> && claude -p --dangerously-skip-permissions "A code review found the following issues. Address ALL of them:
 
-<codex review output>
+<paste codex review output>
 
-Fix every issue. If a suggestion doesn't make sense, explain why you're skipping it."
+Fix every issue mentioned. If a suggestion doesn't make sense, explain why you're skipping it."
 ```
 
 **Commit with Codex recommendations in the message:**
 
-```
-Address Codex review findings
+```bash
+cd <project-dir> && git add -A && git commit -m "Address Codex review findings
 
 Codex recommended:
 - <finding 1>: <what was done>
 - <finding 2>: <what was done>
 - <finding 3>: <skipped — reason>
+..." && git push
 ```
 
-The commit message **MUST** detail what Codex found and how each item was addressed or why it was skipped. This creates an auditable trail.
+The commit message MUST detail what Codex found and how each item was addressed or why it was skipped.
 
-### Phase 4: Merge
+## Phase 4: Merge
+
+After review fixes are pushed:
 
 ```bash
-gh pr merge --squash --delete-branch
-git checkout main && git pull
+cd <project-dir> && gh pr merge --squash --delete-branch
 ```
 
-## Automation Script
-
-The included `scripts/build-review.sh` automates the entire workflow:
+Then switch back to main:
 
 ```bash
-./scripts/build-review.sh <project-dir> <branch-name> "task description"
+cd <project-dir> && git checkout main && git pull
 ```
 
-It handles:
-- Branch creation (or checkout if exists)
-- Claude Code implementation
-- Commit, push, PR creation
-- Codex review with auto-detected base branch
-- Review posted as PR comment
-- Claude Code fix pass (if issues found)
-- Fix commit with detailed Codex recommendations
-- Colored output, temp file cleanup, error handling
+## Timing Expectations
 
-## Key Principles
+Claude Code and Codex are **slow by design** — they read files, think deeply, and make multiple edits. This is normal:
 
-- **Always use feature branches** — never commit directly to the default branch
-- **PR comments preserve the review trail** — every Codex finding is documented on the PR
-- **Commit messages detail Codex recommendations** — every fix commit lists findings and responses
-- **If Codex review is clean**, skip Phase 3 and merge directly
-- **Auto-detect the default branch** — don't hardcode `main` or `master`
+- **Claude Code (build):** 3–8 minutes for medium tasks, 10+ for large refactors
+- **Codex (review):** 2–5 minutes depending on diff size and reasoning effort
+- **Don't panic-poll.** Check file modification times or `git diff --stat` every 60–90 seconds at most
+- **Don't kill early** unless CPU is 0% for 2+ minutes with no file changes — they may just be thinking
+- **PTY output buffering** means you often see no output until the process completes — this is normal, not a hang
+
+When running in background, a good pattern:
+1. Start the process
+2. Tell the user it's running and will take a few minutes
+3. Check progress once after ~90 seconds (file changes, process status)
+4. Then poll at longer intervals (~2 min) until completion
+5. Resist the urge to check every 6 seconds like an anxious parent
+
+## Workflow Notes
+
+- **Always use feature branches** — never commit directly to main
+- **PR comments preserve the review trail** — Codex findings are documented on the PR
+- **Commit messages detail Codex recommendations** — every fix commit lists what was found and how it was addressed
+- **If Codex review is clean** (no issues), skip Phase 3 and merge directly
+- **For background tasks**: use the wake trigger pattern from the coding-agent skill
+- **Always work in the project directory**, never in ~/clawd/
 
 ## Quick Reference
 
@@ -143,8 +139,8 @@ It handles:
 |-------|------|-------------|
 | Build | Claude Code | `claude -p --dangerously-skip-permissions "task"` |
 | PR | gh | `gh pr create --title "..." --body "..." --base main` |
-| Review | Codex | `codex review --base <default-branch>` |
+| Review | Codex | `codex review --base main "Review thoroughly"` |
 | Comment | gh | `gh pr comment --body "## Codex Review ..."` |
 | Address | Claude Code | `claude -p --dangerously-skip-permissions "Fix: ..."` |
-| Commit | git | Commit message lists each Codex finding + response |
+| Commit | git | `git commit -m "Address Codex review\n\nCodex recommended: ..."` |
 | Merge | gh | `gh pr merge --squash --delete-branch` |
